@@ -93,6 +93,7 @@ public:
     bool isComplete() const { return complete; }
     bool isRecoveryCooling() const { return !running; }
     bool isVerifying() const { return phase == VERIFY; }
+    bool isAcquiring() const { return phase == ACQUIRE; }
     void setRunId(uint32_t id) { runId = id; }
     uint32_t getRunId() const { return runId; }
     double getSetpoint() const { return target; }
@@ -158,7 +159,6 @@ public:
             temp >= 440 || fabs(fanCommand - fan) > 1) {
             fail("sensor_temperature_or_fan"); return 0;
         }
-        if (ambient > temp + 30) { fail("sensor_pair_inconsistent"); return 0; }
         actual = temp;
         summary.maxTemp = max(summary.maxTemp, temp);
         summary.currentSetpoint = target;

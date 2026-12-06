@@ -41,6 +41,9 @@
 #include "src/control/PIDRuntimeController.hpp"
 #include "src/control/PIDValidation.hpp"
 #include "src/control/PIDTuningStore.hpp"
+#include "src/control/BeanSensorSafety.hpp"
+#include "src/control/FanSensorSafety.hpp"
+#include "src/control/SensorStabilityDiagnostic.hpp"
 #include "src/control/RoastControlLoop.hpp"
 #include "src/control/RoastSessionLifecycle.hpp"
 #include "src/integrations/SystemLink.hpp"
@@ -118,6 +121,9 @@ int setpointProgress = 0;   // Roast time in seconds
 int bdcFanMs = 800;         // BDC fan servo pulse width (800-2000 µs)
 double fanTemp = 0;         // Inlet/fan temperature sensor (°F)
 int badReadingCount = 0;    // Track consecutive bad thermocouple readings
+BeanSensorSafety beanSensorSafety;
+FanSensorSafety fanSensorSafety;
+SensorStabilityDiagnostic sensorStabilityDiagnostic;
 char lastRejectedBeanReadReason[16] = "none";
 char activeFaultCode[32] = "none";
 char activeFaultMessage[96] = "";
@@ -132,6 +138,8 @@ int fanRampStep = 0;
 
 // Cooling state variables
 unsigned long coolingStartTime = 0; // Track cooling duration
+uint32_t errorCoolingStartTime = 0;
+bool errorCoolingComplete = false;
 
 // WiFi credentials (loaded from preferences in setup())
 WifiCredentials wifiCredentials;
@@ -146,35 +154,8 @@ inline bool shouldFilterBeanTempSpikes()
 
 inline bool shouldFilterFanTempSpikes()
 {
-  return roasterState == START_ROAST || roasterState == ROASTING || roasterState == COOLING || roasterState == CALIBRATING;
-}
-
-inline bool shouldEnforceFanTempSafety()
-{
-  if (roasterState == COOLING || roasterState == CALIBRATING) {
-    return true;
-  }
-
-  if (roasterState != ROASTING) {
-    return false;
-  }
-
-  // During the roast start transition the heater is still off and the exhaust
-  // sensor should remain near ambient. Treat large fan-sensor excursions during
-  // that phase as implausible until heating has actually begun.
-  if (heaterOutputVal <= 0.0 && currentTemp < 140.0) {
-    return false;
-  }
-
-  if (roastStartedAtMs == 0) {
-    return false;
-  }
-
-  if (millis() - roastStartedAtMs < FAN_TEMP_SAFETY_ARM_DELAY_MS) {
-    return false;
-  }
-
-  return true;
+  return roasterState == IDLE || roasterState == START_ROAST || roasterState == ROASTING ||
+         roasterState == COOLING || roasterState == CALIBRATING;
 }
 
 inline void setLastRejectedBeanReadReason(const char *reason)
@@ -203,64 +184,20 @@ inline String formatBeanSensorFaultMessage(double reading)
 
 inline bool canClearErrorState()
 {
-  return badReadingCount == 0 && currentTemp < COOLING_TARGET_TEMP && fanTemp < MAX_SAFE_FAN_TEMP;
-}
-
-inline String formatErrorRecoveryBlockedMessage()
-{
-  if (badReadingCount > 0)
-  {
-    return String("Sensor fault still active. Fix wiring or sensor signal first.");
-  }
-
-  if (currentTemp >= COOLING_TARGET_TEMP)
-  {
-    char buffer[96];
-    snprintf(buffer, sizeof(buffer), "Bean temp %.1fF is still above the 140F safe-idle limit.", currentTemp);
-    return String(buffer);
-  }
-
-  if (fanTemp >= MAX_SAFE_FAN_TEMP)
-  {
-    char buffer[96];
-    snprintf(buffer, sizeof(buffer), "Fan temp %.1fF is still above the %.0fF safety limit.", fanTemp, MAX_SAFE_FAN_TEMP);
-    return String(buffer);
-  }
-
-  return String("Fault lockout remains active until the controller reports a safe state.");
-}
-
-inline void clearEmergencyErrorState()
-{
-  LOG_INFOF("Clearing error state: fault=%s bean=%.1fF fan=%.1fF", activeFaultCode, currentTemp, fanTemp);
-
-  roasterState = IDLE;
-  coolingStartTime = 0;
-  roastStartedAtMs = 0;
-  setpointTemp = 0;
-  setpointFanSpeed = 0;
-  heaterOutputVal = 0;
-  heaterPidTrimVal = 0;
-  heaterFeedforwardVal = 0;
-  badReadingCount = 0;
-  setActiveFault("none", "");
-
-  digitalWrite(HEATER, LOW);
-  resetRoastControllerState();
-  heaterRelay.setPWM(0);
-  fanRelay.setPWM(0);
-  bdcFan.writeMicroseconds(800);
-  bdcFanMs = 800;
-
-  systemLinkUpdateLastFault("none");
-  displayShowScreen(DisplayScreen::Start);
+  return false;
 }
 
 inline void enterEmergencyErrorState(const char *faultCode, const char *displayMessage)
 {
+  if (roasterState == ERROR) {
+    return;
+  }
   bool interruptedTuning = roasterState == CALIBRATING;
   setActiveFault(faultCode, displayMessage);
   roasterState = ERROR;
+  errorCoolingStartTime = millis();
+  errorCoolingComplete = false;
+  fanSensorSafety.resetRecovery();
   digitalWrite(HEATER, LOW);
   resetRoastControllerState();
   heaterRelay.setPWM(0);
@@ -547,10 +484,6 @@ void updateCalibrationControl(unsigned long now)
 void updateStepResponseCalibration(unsigned long now)
 {
   heaterOutputVal = stepTuner.getOutput(currentTemp, fanTemp, setpointFanSpeed);
-  if (!strcmp(stepTuner.getLastError(), "sensor_pair_inconsistent")) {
-    enterEmergencyErrorState("sensor_pair_inconsistent", "Bean/fan sensors inconsistent during tuning");
-    return;
-  }
   setpointTemp = stepTuner.getSetpoint();
   heaterPidTrimVal = heaterOutputVal;
   heaterFeedforwardVal = 0.0;
@@ -845,9 +778,6 @@ void loop()
     static bool firstReading = true;
     static double lastValidFanTemp = 0;
     static bool firstFanReading = true;
-    static int fanOverTempCount = 0;
-    static bool fanTempSafetyArmedLogged = false;
-    static bool fanTempSafetyDelayLogged = false;
 
     // Cycle 0, 2, 4, 6: Read Main Sensor (4 Hz)
     // Cycle 1, 3, 5, 7: Read Fan Sensor (4 Hz)
@@ -877,8 +807,9 @@ void loop()
 
       if (isRangeError || isSpike)
       {
+        beanSensorSafety.observeBean(millis(), reading, false, false, false, 0, 0);
         badReadingCount++;
-        if (badReadingCount >= MAX_BAD_READINGS)
+        if (badReadingCount >= MAX_BAD_READINGS && roasterState != ERROR)
         {
           // SENSOR FAILURE - EMERGENCY STOP
           DEBUG_PRINTLN("EMERGENCY: Thermocouple failure detected!");
@@ -892,6 +823,15 @@ void loop()
         lastValidTemp = reading;
         firstReading = false;
         badReadingCount = 0; // Reset counter on good reading
+
+        if (beanSensorSafety.observeBean(millis(), reading, true, roasterState == ROASTING,
+                                         roasterState == CALIBRATING && stepTuner.isAcquiring(),
+                                         heaterOutputVal, setpointTemp))
+        {
+          LOG_ERRORF("Bean sensor unresponsive: temp=%.1fF target=%.1fF heater=%.1f",
+                     currentTemp, setpointTemp, heaterOutputVal);
+          enterEmergencyErrorState("bean_sensor_stuck", "Bean sensor unresponsive");
+        }
 
         if (previousAcceptedTemp > 0.0) {
           bool suspiciousLowLatch = reading <= 40.0 && previousAcceptedTemp >= 80.0;
@@ -920,90 +860,47 @@ void loop()
     else
     {
       double fReading = thermocoupleFan.readFarenheit();
-      const bool fanTempSafetyArmed = shouldEnforceFanTempSafety();
       bool isFanRangeError = (!isfinite(fReading) || fReading <= 0 || fReading > SENSOR_FAULT_TEMP);
       if (isFanRangeError) {
-        fanOverTempCount = 0;
-        LOG_WARNF("Fan temp range error ignored: %.1f", fReading);
+        LOG_WARNF("Fan temp range error: %.1f", fReading);
       }
 
       bool isFanSpike = false;
       if (!isFanRangeError && !firstFanReading && shouldFilterFanTempSpikes() && abs(fReading - lastValidFanTemp) > MAX_TEMP_JUMP) {
         isFanSpike = true;
-        fanOverTempCount = 0;
-        LOG_WARNF("Fan temp spike ignored: %.1f -> %.1f", lastValidFanTemp, fReading);
+        LOG_WARNF("Fan temp spike: %.1f -> %.1f", lastValidFanTemp, fReading);
       }
 
-      bool isImplausibleFanReading = false;
-      if (!isFanRangeError && !isFanSpike &&
-          (roasterState == CALIBRATING || (heaterOutputVal <= 0.0 && currentTemp < 140.0))) {
-        if (fReading > currentTemp + 30.0) {
-          isImplausibleFanReading = true;
-          fanOverTempCount = 0;
-          LOG_WARNF("Bean/fan sensors inconsistent: bean=%.1fF fan=%.1fF heater=%.1f", currentTemp, fReading, heaterOutputVal);
-        }
+      bool fanOverTemperature = !isFanRangeError && fReading >= MAX_SAFE_FAN_TEMP;
+      FanSensorSafety::Fault fanFault = fanSensorSafety.observe(isFanRangeError, isFanSpike, fanOverTemperature);
+      if (roasterState == CALIBRATING && (isFanRangeError || isFanSpike)) {
+        fanFault = fanOverTemperature ? FanSensorSafety::Fault::OverTemperature
+                                      : FanSensorSafety::Fault::SensorFailed;
+      }
+      if (fanOverTemperature) {
+        LOG_WARNF("Fan temp at or above threshold: raw=%.1fF threshold=%.1fF", fReading, MAX_SAFE_FAN_TEMP);
+      }
+      if (fanFault != FanSensorSafety::Fault::None && roasterState != ERROR) {
+        const bool overTemperature = fanFault == FanSensorSafety::Fault::OverTemperature;
+        LOG_ERRORF("Fan safety trip: raw=%.1fF bean=%.1fF heater=%.1f reason=%s",
+                   fReading, currentTemp, heaterOutputVal, overTemperature ? "over_temperature" : "sensor_failed");
+        enterEmergencyErrorState(overTemperature ? "fan_over_temperature" : "fan_sensor_failed",
+                                 overTemperature ? "Fan over temp" : "Fan sensor fault");
       }
 
-      if (roasterState == CALIBRATING && (isFanRangeError || isFanSpike || isImplausibleFanReading)) {
-        enterEmergencyErrorState(isImplausibleFanReading ? "sensor_pair_inconsistent" : "fan_sensor_failed",
-                                 isImplausibleFanReading ? "Bean/fan sensors inconsistent during tuning" : "Fan sensor fault during tuning");
-      }
-      if (!isFanRangeError && !isFanSpike && !isImplausibleFanReading) {
+      if (!isFanRangeError && (fanOverTemperature || !isFanSpike)) {
         fanTemp = fReading;
+      }
+      if (!isFanRangeError && !isFanSpike) {
         lastValidFanTemp = fReading;
         firstFanReading = false;
-
-        if (roasterState == ROASTING && !fanTempSafetyArmed) {
-          if (roastStartedAtMs > 0 && !fanTempSafetyDelayLogged) {
-            unsigned long warmupRemainingMs = FAN_TEMP_SAFETY_ARM_DELAY_MS;
-            unsigned long elapsedRoastMs = millis() - roastStartedAtMs;
-            if (elapsedRoastMs < FAN_TEMP_SAFETY_ARM_DELAY_MS) {
-              warmupRemainingMs = FAN_TEMP_SAFETY_ARM_DELAY_MS - elapsedRoastMs;
-            } else {
-              warmupRemainingMs = 0;
-            }
-
-            LOG_INFOF("Fan temp safety delayed: remaining=%lums bean=%.1fF fan=%.1fF heater=%.1f",
-                      warmupRemainingMs,
-                      currentTemp,
-                      fanTemp,
-                      heaterOutputVal);
-            fanTempSafetyDelayLogged = true;
-          }
-          fanTempSafetyArmedLogged = false;
-        } else if (fanTempSafetyArmed && !fanTempSafetyArmedLogged) {
-          LOG_INFOF("Fan temp safety armed: elapsed=%lus bean=%.1fF fan=%.1fF heater=%.1f threshold=%.1fF",
-                    roastStartedAtMs > 0 ? (millis() - roastStartedAtMs) / 1000UL : 0UL,
-                    currentTemp,
-                    fanTemp,
-                    heaterOutputVal,
-                    MAX_SAFE_FAN_TEMP);
-          fanTempSafetyArmedLogged = true;
-        }
-
-        // Require the over-temp reading to persist briefly so one noisy sample
-        // cannot immediately trip the roaster into an error state.
-        if (fanTempSafetyArmed && fanTemp > MAX_SAFE_FAN_TEMP) {
-          fanOverTempCount++;
-          LOG_WARNF("Fan temp over threshold (%d/3): %.1fF bean=%.1fF heater=%.1f elapsed=%lus",
-                    fanOverTempCount,
-                    fanTemp,
-                    currentTemp,
-                    heaterOutputVal,
-                    roastStartedAtMs > 0 ? (millis() - roastStartedAtMs) / 1000UL : 0UL);
-          if (fanOverTempCount >= 3) {
-            DEBUG_PRINTLN("EMERGENCY: Fan/Exhaust Over Temp!");
-            LOG_ERRORF("Fan temp safety trip: bean=%.1fF fan=%.1fF heater=%.1f elapsed=%lus threshold=%.1fF",
-                       currentTemp,
-                       fanTemp,
-                       heaterOutputVal,
-                       roastStartedAtMs > 0 ? (millis() - roastStartedAtMs) / 1000UL : 0UL,
-                       MAX_SAFE_FAN_TEMP);
-            enterEmergencyErrorState("fan_over_temperature", "Fan over temp");
-          }
-        } else {
-          fanOverTempCount = 0;
-        }
+      }
+      bool stableIdleEligible = roasterState == IDLE && heaterOutputVal <= 0.0 &&
+                                !firstReading && badReadingCount == 0 &&
+                                !isFanRangeError && !isFanSpike && !fanOverTemperature;
+      if (sensorStabilityDiagnostic.observe(millis(), stableIdleEligible, currentTemp, fReading)) {
+        LOG_WARNF("Stable idle sensor difference: bean=%.1fF fan=%.1fF; inspect sensors if unexpected",
+                  currentTemp, fReading);
       }
     }
 
@@ -1094,7 +991,6 @@ void loop()
                   decision.bandIndex,
                   decision.feedforward);
         LOG_INFOF("Roast started: Target=%.0fF, Setpoints=%d", (float)getEffectiveFinalTargetTemp(), profile.getSetpointCount());
-        LOG_INFOF("Fan temp safety warmup: delay=%lums threshold=%.1fF", FAN_TEMP_SAFETY_ARM_DELAY_MS, MAX_SAFE_FAN_TEMP);
         sendWsMessage("{ \"pushMessage\": \"startRoasting\" }");
       }
 
@@ -1188,28 +1084,29 @@ void loop()
     case ERROR:
     {
       finalizeValidationIfRunning(false, "error_state");
-      // ERROR state: Keep system in safe mode until manual reset
       digitalWrite(HEATER, LOW);
       heaterRelay.setPWM(0);
       resetRoastControllerState();
 
-      setpointFanSpeed = 255;
+      if (!errorCoolingComplete &&
+          static_cast<uint32_t>(millis() - errorCoolingStartTime) >= ERROR_COOLING_TIME)
+      {
+        errorCoolingComplete = true;
+        LOG_WARN("Error cooling complete; heater remains locked out until restart");
+      }
+      setpointFanSpeed = errorCoolingComplete ? 0 : 255;
       fanRelay.setPWM(setpointFanSpeed);
-      bdcFan.writeMicroseconds(2000);
-      bdcFanMs = 2000;
+      bdcFanMs = errorCoolingComplete ? BDC_FAN_MIN : BDC_FAN_MAX;
+      bdcFan.writeMicroseconds(bdcFanMs);
 
       // Update display with current temperature
       DisplayTelemetry telemetry;
       telemetry.roasterState = roasterState;
       telemetry.currentTempF = (int)currentTemp;
-      telemetry.fanPercent = 100;
+      telemetry.fanPercent = errorCoolingComplete ? 0 : 100;
       telemetry.bdcFanMicros = bdcFanMs;
       displayUpdateTelemetry(telemetry);
 
-      // ERROR state logged when entered, not every loop iteration
-
-      // ERROR remains latched until the user explicitly requests a reset and
-      // the controller reports safe temperatures with valid sensor data.
       break;
     }
 
@@ -1347,17 +1244,7 @@ void handleStopRoastCommand()
 {
   if (roasterState == ERROR)
   {
-    if (canClearErrorState())
-    {
-      clearEmergencyErrorState();
-    }
-    else
-    {
-      String blockedMessage = formatErrorRecoveryBlockedMessage();
-      setActiveFault(activeFaultCode, blockedMessage.c_str());
-      displayShowErrorMessage(activeFaultMessage);
-      LOG_WARNF("Error reset blocked: fault=%s bean=%.1fF fan=%.1fF badReadings=%d", activeFaultCode, currentTemp, fanTemp, badReadingCount);
-    }
+    LOG_WARNF("Error reset blocked until restart: fault=%s", activeFaultCode);
     return;
   }
 

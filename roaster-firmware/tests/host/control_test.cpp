@@ -2,8 +2,79 @@
 #include "../../src/control/StepResponseTuner.hpp"
 #include "../../src/control/PIDTuningStore.hpp"
 #include "../../src/control/HeaterRelay.hpp"
+#include "../../src/control/BeanSensorSafety.hpp"
+#include "../../src/control/FanSensorSafety.hpp"
+#include "../../src/control/SensorStabilityDiagnostic.hpp"
 
 unsigned long testMillis = 1000;
+
+static void checkBeanSensorSafety() {
+    BeanSensorSafety sensor;
+    uint32_t start = UINT32_MAX - 1000;
+    assert(!sensor.observeBean(start, 32, true, true, false, 200, 60));
+    assert(!sensor.observeBean(start + 5000, 32, false, true, false, 200, 60));
+    assert(!sensor.observeBean(start + 9999, 32.45, true, true, false, 200, 60));
+    assert(sensor.observeBean(start + 10000, 32, true, true, false, 200, 60));
+    assert(!sensor.stuckRecovered());
+    sensor.observeBean(start + 10250, 32.9, true, false, false, 0, 0);
+    assert(!sensor.stuckRecovered());
+    sensor.observeBean(start + 10500, 33, true, false, false, 0, 0);
+    assert(sensor.stuckRecovered());
+
+    BeanSensorSafety responsive;
+    assert(!responsive.observeBean(0, 100, true, true, false, 255, 140));
+    assert(!responsive.observeBean(9999, 101, true, true, false, 255, 140));
+    assert(!responsive.observeBean(10000, 101, true, true, false, 255, 140));
+    assert(!responsive.observeBean(19999, 101, true, true, false, 199, 140));
+    assert(!responsive.observeBean(30000, 101, true, true, false, 255, 140));
+    assert(!responsive.observeBean(40000, 101, true, true, false, 255, 120));
+    assert(!responsive.observeBean(50000, 101, true, false, false, 255, 140));
+    assert(!responsive.observeBean(50250, 101, true, false, true, 80, 101));
+    assert(responsive.observeBean(60250, 101, true, false, true, 130, 101));
+}
+
+static void checkFanSensorSafety() {
+    using Fault = FanSensorSafety::Fault;
+    FanSensorSafety fan;
+    assert(fan.observe(false, true, true) == Fault::None);
+    assert(fan.observe(false, true, true) == Fault::None);
+    assert(fan.observe(false, true, true) == Fault::OverTemperature);
+    fan.resetRecovery();
+    for (int i = 0; i < 4; ++i) {
+        assert(fan.observe(false, false, false) == Fault::None);
+        assert(!fan.recovered());
+    }
+    fan.observe(true, false, false);
+    assert(!fan.recovered());
+    for (int i = 0; i < 4; ++i) fan.observe(false, false, false);
+    assert(!fan.recovered());
+    fan.observe(false, false, false);
+    assert(fan.recovered());
+    for (int i = 0; i < 4; ++i) {
+        assert(fan.observe(i % 2 == 0, i % 2 != 0, false) == Fault::None);
+    }
+    assert(fan.observe(true, false, false) == Fault::SensorFailed);
+    assert(!fan.recovered());
+
+    FanSensorSafety intermittent;
+    for (int i = 0; i < 7; ++i) {
+        assert(intermittent.observe(i % 2 == 0, false, false) == Fault::None);
+    }
+    assert(intermittent.observe(true, false, false) == Fault::SensorFailed);
+}
+
+static void checkStableIdleDiagnostic() {
+    SensorStabilityDiagnostic diagnostic;
+    assert(!diagnostic.observe(0, true, 32, 85));
+    assert(!diagnostic.observe(3599999, true, 32, 85));
+    assert(diagnostic.observe(3600000, true, 32, 85));
+    assert(!diagnostic.observe(3601000, true, 32, 85));
+    assert(!diagnostic.observe(3602000, false, 32, 85));
+    assert(!diagnostic.observe(3603000, true, 32, 85));
+    assert(!diagnostic.observe(7202000, true, 35, 85));
+    assert(!diagnostic.observe(10801999, true, 35, 85));
+    assert(diagnostic.observe(10802000, true, 35, 85));
+}
 
 static void checkHeaterRelay() {
     HeaterRelay relay(1);
@@ -177,6 +248,9 @@ static void checkInconclusivePlants() {
 }
 
 int main() {
+    checkBeanSensorSafety();
+    checkFanSensorSafety();
+    checkStableIdleDiagnostic();
     checkHeaterRelay();
     checkTuning();
     checkTuning(0.9, 50, 0.2);
@@ -242,7 +316,7 @@ int main() {
     assert(invalid.getOutput(70, 70, NAN) == 0 && !invalid.isRunning());
     invalid.start(80, 8, 0.46, 0, 255);
     testMillis += 15000;
-    assert(invalid.getOutput(32, 77.9, 255) == 0 && !invalid.isRunning());
-    assert(strcmp(invalid.getLastError(), "sensor_pair_inconsistent") == 0);
+    invalid.getOutput(32, 77.9, 255);
+    assert(invalid.isRunning());
     puts("Control regressions passed");
 }

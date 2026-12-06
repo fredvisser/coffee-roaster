@@ -1018,7 +1018,7 @@ inline void refreshScreenLayout()
     setWidgetHidden(widget, !showNetworkButtons);
   }
 
-  setWidgetHidden(roastStopButton, !(showRoastControls || showErrorControls));
+  setWidgetHidden(roastStopButton, !showRoastControls);
   setWidgetHidden(coolingStopButton, !showCoolingControls);
 
   lv_obj_t *profileWidgets[] = {
@@ -1245,7 +1245,7 @@ inline void updateDerivedLabels()
   setButtonText(networkBackButton, "Back");
   setButtonText(webAccessButton, "Web access");
   setButtonText(webAccessBackButton, "Back");
-  setButtonText(roastStopButton, activeScreen == DisplayScreen::Error ? "Safe idle" : "STOP");
+  setButtonText(roastStopButton, "STOP");
   setButtonText(coolingStopButton, "Stop cooling");
   setButtonText(profilePrevButton, "Use");
   setButtonText(profileNextButton, activeScreen == DisplayScreen::ProfileList ? "Graph" : "Copy");
@@ -1352,7 +1352,7 @@ inline void updateDerivedLabels()
   {
     lv_label_set_text(mainEyebrowLabel, "FAULT LOCKOUT");
     lv_label_set_text(errorLabel, errorMessageText.length() > 0 ? errorMessageText.c_str() : "Controller fault detected.");
-    lv_label_set_text(mainSupportLabel, "Safe idle is available after valid sensors return and the roaster cools below 140F.");
+    lv_label_set_text(mainSupportLabel, "Heater locked out. Inspect the fault before power cycling.");
   }
   else if (activeScreen == DisplayScreen::ProfileList)
   {

@@ -329,10 +329,8 @@ latches duty for each one-second window, so 250ms controller updates cannot rest
 the window and suppress heating; zero output still switches it off immediately.
 Optional SystemLink mirroring runs after cooling, never during tuning/control.
 
-If a tune stops with `sensor_pair_inconsistent`, inspect both thermocouples and
-their wiring: the fan/inlet reading may be normal while the bean reading drops
-implausibly low. `fan_sensor_failed` indicates an invalid or discontinuous fan
-reading. Both stop heating and retain error latching; do not bypass the checks.
+`fan_sensor_failed` indicates an invalid or persistently discontinuous fan
+reading. Inspect the sensor and its wiring before resetting the latched fault.
 
 Quick tweaks (change one setting about 10%, repeat the same check, then compare):
 
@@ -382,9 +380,36 @@ do not expose it directly to the internet.
 ## Configuration
 
 Sensor faults and other emergency errors latch the controller in ERROR with
-the heater off, PWM fan at 100%, and BDC fan at 2000µs throughout lockout.
-Cooling does not stop automatically in ERROR; manual reset requires valid
-sensor readings and safe temperatures.
+the heater off and both fans at maximum for five minutes from the fault. The
+PWM fan then stops and the BDC fan is commanded to its 800µs minimum setting;
+the fault remains displayed and heating remains locked out until the controller
+restarts. The five-minute timer does not verify that the roaster is cool.
+Independently verify it is cool and inspect the fault before power cycling;
+restart clears the lockout even if a sensor still reads incorrectly. Verify on
+the hardware that the BDC fan actually stops at 800µs.
+
+Fan temperature is checked independently in every state, including idle and
+startup. Three consecutive in-range raw readings at or above 165°F latch
+`fan_over_temperature`, even if the spike filter rejects them. Five
+unsafe readings among the last eight samples (invalid, discontinuous, or
+at/above the limit) latch
+`fan_sensor_failed` if the over-temperature trip has not already occurred.
+During calibration an invalid or discontinuous fan reading trips immediately.
+
+During roasting, `bean_sensor_stuck` latches if the bean reading varies by less
+than 1°F for 10 seconds while the heater command is at least 200/255 and the
+target is at least 20°F above the bean reading. During tuning's acquisition
+phase the same check applies when the heater command is at least 80/255.
+The timer resets if those conditions stop or the reading changes by at least
+1°F.
+
+Sensor disagreement never suppresses fan safety or triggers a fault. As a
+diagnostic only, after one continuous hour in idle with both sensors varying by
+at most 2°F, a difference over 30°F is logged once. This heuristic does not
+identify the faulty sensor and resets on activity, invalid readings or larger
+changes. These checks do not detect every sensor failure, prove fan rotation,
+or replace an independent thermal cutoff. Inspect and independently verify
+the sensors before restarting.
 
 Key parameters in `roaster-firmware.ino`:
 - `KP`, `KI`, `KD`: PID tuning constants
