@@ -277,11 +277,19 @@ Before applying power, verify:
 
 After the hardware is complete:
 
-1. Go to `roaster-firmware/`.
-2. Run `./tools/bootstrap.sh` if you have not prepared the environment yet.
-3. Build with `./tools/firmware.sh build --board jc4827w543c`.
-4. Upload with `./tools/firmware.sh upload --board jc4827w543c` or use OTA if the unit is already provisioned.
-5. Open the local UI and web console.
+With the roaster cool and mains power unplugged, use the
+[online firmware flasher](https://fredvisser.github.io/coffee-roaster/flash.html)
+and a USB data cable. Select the model printed on your board. The flasher also
+offers JC4827W543R firmware, but this build guide documents the JC4827W543C
+hardware. Factory installation erases stored settings, profiles,
+PID tuning, Wi-Fi and browser pairing.
+
+Alternatively, build and upload locally:
+
+1. Go to `roaster-firmware/` and run `./tools/bootstrap.sh`.
+2. Build with `./tools/firmware.sh build --board jc4827w543c`.
+3. Upload with `./tools/firmware.sh upload --board jc4827w543c` or use OTA if the unit is already provisioned.
+4. Open the local UI and web console.
 
 ## Step 7: First Power-Up And Validation
 

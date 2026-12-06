@@ -114,6 +114,28 @@ code {
   text-decoration: none;
 }
 
+.flasher { max-width: 760px; }
+.flasher h1 { font-size: 2rem; }
+.flasher h2 { font-size: 1.25rem; margin-top: 28px; }
+.flasher > p { margin-top: 16px; }
+.flash-warning {
+  margin-top: 24px;
+  padding: 20px;
+  border: 2px solid #b5451b;
+  border-radius: var(--radius);
+  background: #fff8f4;
+}
+.flash-warning h2 { margin-top: 0; }
+.flash-warning ul { padding-left: 22px; }
+.flash-warning li { margin-top: 8px; }
+.flash-controls { display: grid; gap: 12px; margin-top: 24px; }
+.flash-controls select { padding: 10px; font: inherit; max-width: 360px; }
+.flash-confirm { display: flex; gap: 10px; align-items: flex-start; }
+.flash-confirm input { margin-top: 6px; }
+.flash-controls button:disabled { opacity: 0.5; cursor: not-allowed; }
+esp-web-install-button:not(:defined) [slot="unsupported"],
+esp-web-install-button:not(:defined) [slot="not-allowed"] { display: none; }
+
 /* ── Hero ─────────────────────────────────────── */
 
 .hero {

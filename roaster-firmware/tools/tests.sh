@@ -30,6 +30,7 @@ Suites:
 
 Boards:
   jc4827w543c
+  jc4827w543r
 
 Examples:
   ./tools/tests.sh compile safety

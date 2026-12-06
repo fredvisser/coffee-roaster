@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Flash firmware | DIY Coffee Roaster</title>
+  <meta name="description" content="Install JC4827W543C or JC4827W543R coffee roaster firmware over USB.">
+  <link rel="stylesheet" href="./site.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="logo" href="./index.html">DIY Coffee Roaster</a>
+      <nav><a href="./index.html">Home</a><a href="https://github.com/fredvisser/coffee-roaster/releases">Releases</a></nav>
+    </div>
+  </header>
+  <main class="section flasher">
+    <h1>Flash firmware over USB</h1>
+    <p>Install firmware on a <strong>JC4827W543C or JC4827W543R</strong> ESP32-S3 controller. Check the board label and select the exact model; the USB connection cannot distinguish them. Other ESP32-S3 boards are not supported.</p>
+
+    <div class="flash-warning">
+      <h2>Before you connect</h2>
+      <ul>
+        <li>Let the roaster cool completely. Unplug its mains power so the heater cannot be powered; do not expose or touch mains wiring.</li>
+        <li>This installation erases device settings, including Wi-Fi, profiles, PID tuning and browser pairing. Back up anything you need first.</li>
+        <li>Use a USB data cable and keep the controller connected until flashing finishes. Close other serial tools.</li>
+      </ul>
+    </div>
+    <p>Use a supported desktop browser such as Chrome, Edge, or a recent Firefox over HTTPS. If the device is not detected, try another data cable or USB port and consult the board's boot-mode instructions. <a href="https://github.com/fredvisser/coffee-roaster/blob/main/roaster-firmware/README.md">Manual USB and OTA instructions</a> are also available.</p>
+
+    <div class="flash-controls">
+      <label for="board">Controller model</label>
+      <select id="board" disabled>
+        <option value="">Select the model on your board</option>
+        <option value="jc4827w543c">JC4827W543C (capacitive touch)</option>
+        <option value="jc4827w543r">JC4827W543R (resistive touch)</option>
+      </select>
+      <label for="version">Firmware version</label>
+      <select id="version" disabled><option>Select a controller model first</option></select>
+      <p id="version-details"></p>
+      <label class="flash-confirm"><input type="checkbox" id="confirm" disabled> I have disconnected mains power, confirmed the selected model matches my board, and understand that stored settings will be erased.</label>
+      <esp-web-install-button id="install">
+        <button class="btn btn-primary" slot="activate" id="install-button" disabled>Connect and install</button>
+        <span slot="unsupported">This browser does not support Web Serial. Try a supported desktop browser.</span>
+        <span slot="not-allowed">USB installation requires HTTPS and permission to use serial devices.</span>
+      </esp-web-install-button>
+      <p id="flash-status" role="status" aria-live="polite">Loading firmware versions…</p>
+      <noscript>JavaScript is required for the firmware installer.</noscript>
+    </div>
+    <h2>After installation</h2>
+    <p>Reconnect and configure the controller, then follow the <a href="https://github.com/fredvisser/coffee-roaster/blob/main/BUILD.md">first power-up checks</a>, including heater-off, sensors, fans and cooling, before roasting. Published firmware is compiled in CI; hardware tests are not run automatically.</p>
+  </main>
+  <script type="module" src="./flash.js"></script>
+</body>
+</html>

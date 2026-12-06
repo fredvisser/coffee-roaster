@@ -5,6 +5,10 @@ on:
     branches:
       - main
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Arduino CI"]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
@@ -13,7 +17,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -24,6 +28,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -36,13 +42,20 @@ jobs:
           enablement: true
 
       - name: Verify Node version
-        run: node --version
+        run: |
+          node --version
+          node --test roaster-firmware/tests/firmware-flasher.test.mjs
 
       - name: Assemble static site
         run: |
           mkdir -p _site
-          cp index.html site.css site.js _site/
+          cp index.html site.css site.js flash.html flash.js _site/
           cp -R images _site/images
+
+      - name: Assemble firmware catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/firmware-catalog.mjs _site
 
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3

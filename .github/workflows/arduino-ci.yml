@@ -90,6 +90,24 @@ jobs:
         cd roaster-firmware
         ./tools/firmware.sh build --board jc4827w543c 2>&1 | tee ../firmware-compile.log
 
+    - name: Stage JC4827W543C release firmware
+      run: |
+        node roaster-firmware/tools/prepare-factory.mjs jc4827w543c
+        mkdir -p release-firmware
+        cp roaster-firmware/build/roaster-firmware.bin \
+          roaster-firmware/build/roaster-firmware-jc4827w543c-factory.bin \
+          roaster-firmware/build/factory-sha256.txt release-firmware/
+
+    - name: Compile and stage JC4827W543R release firmware
+      run: |
+        set -o pipefail
+        cd roaster-firmware
+        ./tools/firmware.sh build --board jc4827w543r 2>&1 | tee ../firmware-r-compile.log
+        node tools/prepare-factory.mjs jc4827w543r
+        cp build/roaster-firmware.bin ../release-firmware/roaster-firmware-jc4827w543r-ota.bin
+        cp build/roaster-firmware-jc4827w543r-factory.bin \
+          build/factory-jc4827w543r-sha256.txt ../release-firmware/
+
     - name: Generate firmware size report
       run: |
         {
@@ -119,7 +137,8 @@ jobs:
     - name: Compile safety tests
       run: |
         cd roaster-firmware
-        ./tools/tests.sh compile safety
+        ./tools/tests.sh compile safety --board jc4827w543c
+        ./tools/tests.sh compile safety --board jc4827w543r
         
     - name: Compile unit test runner
       run: |
@@ -138,6 +157,7 @@ jobs:
         path: |
           roaster-firmware/build/
           firmware-compile.log
+          firmware-r-compile.log
         retention-days: 30
         
     - name: Generate build report
@@ -165,11 +185,11 @@ jobs:
           size-report.md
         retention-days: 30
 
-    - name: Upload OTA application
+    - name: Upload release firmware
       uses: actions/upload-artifact@v4
       with:
-        name: ota-firmware-jc4827w543c
-        path: roaster-firmware/build/roaster-firmware.bin
+        name: release-firmware
+        path: release-firmware/
         if-no-files-found: error
         retention-days: 30
 
@@ -197,10 +217,10 @@ jobs:
       group: firmware-release
       cancel-in-progress: false
     steps:
-    - name: Download OTA application
+    - name: Download release firmware
       uses: actions/download-artifact@v4
       with:
-        name: ota-firmware-jc4827w543c
+        name: release-firmware
 
     - name: Publish firmware release
       env:
@@ -211,6 +231,9 @@ jobs:
           echo "::error::OTA application roaster-firmware.bin is missing or empty."
           exit 1
         fi
+        sha256sum --check factory-sha256.txt
+        sha256sum --check factory-jc4827w543r-sha256.txt
+        test -s roaster-firmware-jc4827w543r-ota.bin
         main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
         if [ "$main_sha" != "$GITHUB_SHA" ]; then
           echo "Skipping release: main has advanced beyond $GITHUB_SHA."
@@ -219,15 +242,22 @@ jobs:
         tag="firmware-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
         gh release create "$tag" \
           roaster-firmware.bin \
+          roaster-firmware-jc4827w543c-factory.bin \
+          factory-sha256.txt \
+          roaster-firmware-jc4827w543r-ota.bin \
+          roaster-firmware-jc4827w543r-factory.bin \
+          factory-jc4827w543r-sha256.txt \
           --repo "$GITHUB_REPOSITORY" \
           --target "$GITHUB_SHA" \
-          --title "JC4827W543C firmware ${GITHUB_SHA:0:7}" \
+          --title "JC4827W543C/R firmware ${GITHUB_SHA:0:7}" \
           --draft \
-          --notes "JC4827W543C OTA application built from commit $GITHUB_SHA.
+          --notes "JC4827W543C and JC4827W543R firmware built from commit $GITHUB_SHA.
 
         Download roaster-firmware.bin and upload it using the roaster's /update page with Firmware selected. Let the roaster cool and confirm it is idle with the heater off first. Keep power and Wi-Fi connected until it reboots.
 
-        This application image is for updating an already-flashed JC4827W543C controller, not an initial USB installation. CI lint and all firmware/test-sketch compilations passed; hardware tests are not automatically executed."
+        For JC4827W543R OTA updates, use roaster-firmware-jc4827w543r-ota.bin instead. Always match the firmware to the board model.
+
+        Factory images are for USB installation and erase stored settings. OTA application images are not initial USB installation bundles. CI lint and all firmware/test-sketch compilations passed; hardware tests are not automatically executed."
         gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   # Future: Hardware-in-the-loop testing with self-hosted runner

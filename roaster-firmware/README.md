@@ -1,7 +1,7 @@
 ### Helper Scripts
 # Coffee Roaster Firmware
 
-ESP32-S3 JC4827W543C-based coffee roaster control system with PID temperature control, dual fan management, LVGL touchscreen UI, and web interfaces.
+ESP32-S3 JC4827W543C/JC4827W543R-based coffee roaster control system with PID temperature control, dual fan management, LVGL touchscreen UI, and web interfaces.
 
 ## Features
 
@@ -10,7 +10,7 @@ ESP32-S3 JC4827W543C-based coffee roaster control system with PID temperature co
 - **Dual Fan Control**: 
   - PWM fan for bean agitation
   - BDC fan with servo control for air circulation
-- **Local Display**: LVGL-based onboard touchscreen UI on the JC4827W543C panel
+- **Local Display**: LVGL-based onboard touchscreen UI on the JC4827W543C (capacitive) or JC4827W543R (resistive) panel
 - **Network Features**: 
   - WiFi connectivity
   - WebSocket real-time monitoring
@@ -27,19 +27,39 @@ ESP32-S3 JC4827W543C-based coffee roaster control system with PID temperature co
 
 ## Hardware Requirements
 
-- JC4827W543C ESP32-S3 display board
+- JC4827W543C or JC4827W543R ESP32-S3 display board
 - MAX6675 thermocouple amplifiers (x2)
 - Heating element with PWM control circuit
 - PWM fan
 - BDC fan with servo control
-- Integrated local display and touch hardware on the JC4827W543C board
-- Optional FAT32-formatted microSD/TF card (8–32 GB)
+- Integrated local display and touch hardware on the selected board
+- Optional FAT32-formatted microSD/TF card (8–32 GB; JC4827W543C only)
 
 ### TF Card Logging
 
-At boot, the firmware mounts the TF card over SPI using GPIO10 (CS), GPIO11 (MOSI), GPIO12 (clock), and GPIO13 (MISO). Debug entries are appended as JSON Lines with a boot ID and uptime in milliseconds. The active file is `/roaster-debug.jsonl`; up to four 1 MiB rotated segments are retained alongside it. Open `http://roaster-dev.local/console` and choose **Card History** to page through, filter, and download a segment. If the card is absent or cannot be written, the roaster continues using the RAM log buffer and Serial output. Card detection happens at boot, so insert a card before powering on.
+On the JC4827W543C, the firmware mounts the TF card at boot over SPI using GPIO10 (CS), GPIO11 (MOSI), GPIO12 (clock), and GPIO13 (MISO). Debug entries are appended as JSON Lines with a boot ID and uptime in milliseconds. The active file is `/roaster-debug.jsonl`; up to four 1 MiB rotated segments are retained alongside it. Open `http://roaster-dev.local/console` and choose **Card History** to page through, filter, and download a segment. If the card is absent or cannot be written, the roaster continues using the RAM log buffer and Serial output. Card detection happens at boot, so insert a card before powering on. TF card logging is not enabled for JC4827W543R.
 
 ## Building
+
+### Install from a browser
+
+The [online firmware flasher](https://fredvisser.github.io/coffee-roaster/flash.html)
+installs published factory images on the JC4827W543C or JC4827W543R over USB using Web Serial.
+Select the exact model printed on the board; USB detection cannot distinguish
+the models, which use different touchscreen hardware. Hardware validation is not
+performed automatically for either model; complete the first power-up checks
+before using a controller in a roaster.
+Use a supported desktop browser, a USB data cable, and an HTTPS connection.
+Only releases with a verified factory image appear in the version picker;
+older OTA-only releases cannot be installed by the browser.
+
+Let the roaster cool and unplug its mains power before connecting USB.
+**Factory installation erases stored Wi-Fi, profiles, PID tuning and browser
+pairing.** Back up what you can first; do not assume every setting can be
+exported. Keep USB connected until installation completes. Afterward, follow the
+[first power-up checks](../BUILD.md#step-7-first-power-up-and-validation) before
+roasting. For an already-flashed controller, the OTA application below is a
+separate update option and does not perform this factory installation.
 
 ### LVGL Simulator
 
@@ -134,6 +154,8 @@ The automated `./tools/bootstrap.sh` script handles this configuration automatic
 
 # Upload that build over USB without recompiling
 ./tools/firmware.sh upload --board jc4827w543c
+
+# For the resistive-touch model, use jc4827w543r for both commands instead.
 ```
 
 ### Build Artifacts
@@ -182,16 +204,17 @@ newer commits on `main` are not published. Release tags identify the CI run and
 attempt; the release notes identify the source commit, which is also the
 firmware's displayed revision. Hardware tests are not automatically executed.
 
-1. Download the latest
-   [`roaster-firmware.bin`](https://github.com/fredvisser/coffee-roaster/releases/latest/download/roaster-firmware.bin).
+1. Download the correct application for your board from the latest release:
+   `roaster-firmware.bin` for JC4827W543C or
+   `roaster-firmware-jc4827w543r-ota.bin` for JC4827W543R.
 2. Let the roaster cool and confirm it is idle with the heater off.
 3. Open `http://<roaster-hostname>/update` on the same network, pair your browser
    if prompted, and upload the downloaded file with **Firmware** selected.
 4. Keep power and Wi-Fi connected until the roaster reboots, then verify its
    displayed revision matches the release.
 
-This binary is the OTA **application** for an already-flashed **JC4827W543C**
-controller. It is not a bootloader, filesystem image, or initial USB flash bundle.
+Each binary is an OTA **application** for an already-flashed controller of the
+matching model. It is not a bootloader, filesystem image, or initial USB flash bundle.
 
 ### Build and upload locally
 
